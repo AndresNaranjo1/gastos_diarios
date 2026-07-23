@@ -1,9 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { Expense, Period } from './types'
 import { CATEGORIES } from './types'
 import { loadExpenses, saveExpenses } from './storage'
 import { formatDate, formatMoney, isInPeriod, todayISO } from './dates'
+import {
+  deleteRemote,
+  fetchRemote,
+  loadSyncId,
+  pushExpenses,
+  saveSyncId,
+  syncAvailable,
+} from './sync'
 
 const PERIOD_LABELS: Record<Period, string> = {
   day: 'Hoy',
@@ -18,6 +26,31 @@ export default function App() {
   const [description, setDescription] = useState('')
   const [category, setCategory] = useState<string>(CATEGORIES[0])
   const [date, setDate] = useState(todayISO())
+  const [syncId, setSyncId] = useState(loadSyncId)
+  const [syncInput, setSyncInput] = useState('')
+  const [syncStatus, setSyncStatus] = useState('')
+
+  useEffect(() => {
+    if (!syncAvailable || !syncId) return
+    let cancelled = false
+    async function pull() {
+      try {
+        setSyncStatus('Sincronizando…')
+        await pushExpenses(loadExpenses(), syncId)
+        const remote = await fetchRemote(syncId)
+        if (cancelled) return
+        setExpenses(remote)
+        saveExpenses(remote)
+        setSyncStatus('Sincronizado')
+      } catch {
+        if (!cancelled) setSyncStatus('Error de sincronización')
+      }
+    }
+    pull()
+    return () => {
+      cancelled = true
+    }
+  }, [syncId])
 
   const filtered = useMemo(
     () =>
@@ -59,10 +92,35 @@ export default function App() {
     update([expense, ...expenses])
     setAmount('')
     setDescription('')
+    if (syncAvailable && syncId) {
+      pushExpenses([expense], syncId).catch(() =>
+        setSyncStatus('Error de sincronización'),
+      )
+    }
   }
 
   function removeExpense(id: string) {
     update(expenses.filter((e) => e.id !== id))
+    if (syncAvailable && syncId) {
+      deleteRemote(id, syncId).catch(() =>
+        setSyncStatus('Error de sincronización'),
+      )
+    }
+  }
+
+  function connectSync(ev: FormEvent) {
+    ev.preventDefault()
+    const code = syncInput.trim()
+    if (!code) return
+    saveSyncId(code)
+    setSyncId(code)
+    setSyncInput('')
+  }
+
+  function disconnectSync() {
+    saveSyncId('')
+    setSyncId('')
+    setSyncStatus('')
   }
 
   return (
@@ -198,6 +256,53 @@ export default function App() {
             </li>
           ))}
         </ul>
+
+        <section className="mt-8 rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm">
+          <h2 className="text-sm font-medium">Sincronización entre dispositivos</h2>
+          {!syncAvailable && (
+            <p className="mt-1 text-sm text-neutral-500">
+              No configurada. Define VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY
+              para activarla.
+            </p>
+          )}
+          {syncAvailable && !syncId && (
+            <form onSubmit={connectSync} className="mt-2 flex gap-2">
+              <input
+                type="text"
+                placeholder="Código de sincronización"
+                value={syncInput}
+                onChange={(e) => setSyncInput(e.target.value)}
+                className="min-w-0 flex-1 rounded-xl border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-neutral-400"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-neutral-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-neutral-700"
+              >
+                Conectar
+              </button>
+            </form>
+          )}
+          {syncAvailable && syncId && (
+            <div className="mt-2 flex items-center justify-between gap-2 text-sm">
+              <p className="text-neutral-500">
+                Código: <span className="font-medium text-neutral-800">{syncId}</span>
+                {syncStatus && <span> · {syncStatus}</span>}
+              </p>
+              <button
+                onClick={disconnectSync}
+                className="rounded-xl border border-neutral-200 px-3 py-1.5 text-neutral-600 transition hover:bg-neutral-50"
+              >
+                Desconectar
+              </button>
+            </div>
+          )}
+          {syncAvailable && (
+            <p className="mt-2 text-xs text-neutral-400">
+              Usa el mismo código en tu PC y tu celular para compartir los
+              gastos.
+            </p>
+          )}
+        </section>
       </div>
     </div>
   )
